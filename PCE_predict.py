@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 import pandas as pd
 import argparse
+import csv
 
 h = 6.62606957 * 10 ** -34 #kg m**2 / s == J s
 c0 = 299792458 # m/s
@@ -39,7 +40,7 @@ sourceDist = parser.parse_args().SourceDistance
 
 #filtered key
 filtered_key = f"{radiation}{radEnergy}keV_{material}_{thickness}mm_{noParticles}particles_{Physics}_SourceDist{sourceDist}mm_df"
-
+print(filtered_key)
 #dictionary and directory from simulation stuffs. 
 def load_data_files(directory, 
                     material=["MAPbI3", "MAPbBr3", "MAPbBr3", "FAPbBr3", "CsPbBr3"], 
@@ -188,27 +189,37 @@ def blackbody_flux(energy_eV, #give it a random list in energy units (based on o
     
     #print(np.max(wavelength))
 
-    numerator = 2*np.pi*c0/(wavelength**4) # m/s m**-4 = counts (s^-1 m**-2) m**-1
+    numerator = 2*np.pi*h*(c0**2)/(wavelength**5) # (J=kg m^2 s^-2) s * m**2 s**-2 * m**-5 = J s^-1 m^-3 https://phys.libretexts.org/Bookshelves/University_Physics/University_Physics_(OpenStax)/University_Physics_III_-_Optics_and_Modern_Physics_(OpenStax)/06%3A_Photons_and_Matter_Waves/6.02%3A_Blackbody_Radiation?googsrc=ai-uk
     #print(numerator)
 
-    denominator = np.expm1(h*c0/(wavelength*kbt))
+    denominator = np.expm1(h*c0/(wavelength*kbt)) #https://phys.libretexts.org/Bookshelves/University_Physics/University_Physics_(OpenStax)/University_Physics_III_-_Optics_and_Modern_Physics_(OpenStax)/06%3A_Photons_and_Matter_Waves/6.02%3A_Blackbody_Radiation?googsrc=ai-uk
     
     #print(denominator)
-    function_per_wavelength = numerator / denominator # counts s**-1 m**-2 m**-1
-    function_per_joule = function_per_wavelength * (wavelength**2 /(h*c0)) # counts s**-1 m**-2 J**-1
-    function_per_eV = function_per_joule * q # counts s**-1 m**-2 eV **-1) == Flux per eV
-    flux = function_per_eV * energy_eV # counts s**-1 m**-2 == flux
+    Spectral_intensity = numerator / denominator # J s^-1 m^-3
+    Conversion = wavelength / (h*c0/(q*wavelength)) #m / eV
+    #print(f"m-->eV conversion: {Conversion}")
+    Spectral_intensity_per_eV = Spectral_intensity * Conversion #J s**-1 m**-2 eV**-1
+    conversion2 = 1/(energy_eV*q) #counts per J
+    flux_eV = Spectral_intensity_per_eV * conversion2 #photon counts per s per m**2
+    #Power_intensity = Spectral_intensity
+    #J_per_count = energy_eV * q# J count**-1
+    #flux = Power_intensity / J_per_count #counts m^-2 s^-1
+    #function_per_joule = function_per_wavelength * (wavelength**2 /(h*c0)) # counts s**-1 m**-2 J**-1
+    #function_per_eV = function_per_joule * q # counts s**-1 m**-2 eV **-1) == Flux per eV
+    #flux = function_per_eV * energy_eV # counts s**-1 m**-2 == flux
     #wavelength_nm = wavelength * 10 ** 9
 
     #plotting
-    #plt.plot(energy_eV, flux)
-    #plt.scatter(energy_eV, flux)
+    #plt.plot(energy_eV, flux, label="old")
+    #plt.plot(energy_eV, flux_eV, label="new")
+    #plt.scatter(energy_eV, function_per_eV, label="flux per eV")
     #plt.xlabel(r"Energy $(eV)$")
-    #plt.ylabel(r"Flux $(Counts$ $s^{-1} m^{-2})$")
+    #plt.ylabel(r"Flux $(Counts$ $s^{-1} m^{-2} eV^{-1})$")
+    #plt.legend()
     #plt.xscale("log")
     #plt.yscale("log")
     #plt.ylim(1, 0.4 * 10**18)
-    return function_per_eV
+    return flux_eV
 def photon_EQE(energy_eV, absorbance, #needs to be a [[energy(ev)], [absorbance]]
                E_g): #eV 
     EQE_list = np.zeros_like(energy_eV)
@@ -256,9 +267,9 @@ for file in directory.glob("*.*.dpt"):
     # Read tab-separated values directly with no header
     df = pd.read_csv(file, sep="\t", header=None, names=["wavenumber", "absorption"], dtype=float)
     dictionary[f"{name}_{sample_measurement_number}"] = df
-wavenumber = dictionary["Control1_0"]["wavenumber"]
+wavenumber = dictionary["RRAC_12_EsOff_0"]["wavenumber"]
 #print(dictionary["Control1_0"])
-absorbance = dictionary["Control1_0"]["absorption"].to_numpy()
+absorbance = dictionary["RRAC_12_EsOff_0"]["absorption"].to_numpy()
 
 wavenumber_m = wavenumber * 100.0
 x_eV = (h * c0 * wavenumber_m) / e
@@ -269,14 +280,15 @@ absorbance = np.array([x_eV, absorbance])
 EQE_list = photon_EQE(energy_eV=energy_eV, absorbance=absorbance, E_g=1.8)
 BBF = blackbody_flux(energy_eV=energy_eV, T=300)
 J0rad = Find_J_0rad(energy_eV=energy_eV, EQE=EQE_list, FLUX=BBF)
-print(f"J0rad = {J0rad}")
+print(f"J0rad = {J0rad:.3}")
 
 #now onto Jsc that we are finsihed J0rad
 dictionary1 = load_data_files(directory=fr"{directory_to_simulation}")
 #jsc funcitons
 def jsc_preperation(dictionary, key):
+    #print(dictionary.keys())
+    #print(key)
     pandass = dictionary[key]
-
     radiation, material, thickness, no_particles, physics, source_distance = dict_param_extract(key)
     
     x = pandass["gen_gamma_energy"]
@@ -286,7 +298,14 @@ def jsc_preperation(dictionary, key):
     no_bins = int(len(x) / 10)
     if no_bins == 0:
         no_bins = 1
-    binerise_x = np.linspace(np.min(x), np.max(x), int(no_bins+1))
+
+    #check if single energy source:
+    if np.max(x) == np.min(x):
+        #single energy source
+        binerise_x = [np.max(x)]
+    else:
+        #not single energy source
+        binerise_x = np.linspace(np.min(x), np.max(x), int(no_bins+1))
 
     #bin_centreseV = 0.5 * (binerise_x[:-1] #all but last index
     #                                        + binerise_x[1:]) #all but first index. Add together and get 1st + 2nd, 2nd + 3rd, ...
@@ -343,6 +362,7 @@ def radiation_EQE(bin_centreseV, panda_key, DFT_term = 1):
 
     return EQE#, energy_eV
 def radiation_flux_per_energy(bin_centreseV, panda_key, radiation, perov_x = 2 * 10**(-2), perov_y = 1.5 * 10**(-2)):
+    bin_centreseV = np.array(bin_centreseV)
     #radiaiton_flux_list = []
     #key_list = []
     #bin_centre_list = []
@@ -384,14 +404,29 @@ def radiation_flux_per_energy(bin_centreseV, panda_key, radiation, perov_x = 2 *
 
     #bin_centresEV = bin_centresMeV * 10 **6
 
-    bin_width = bin_centreseV[1] - bin_centreseV[0]
+    #need to check if single energy source:
+    if len(bin_centreseV) == 1:
+        #single energy source, bin width is zero
+        bin_width = 0.1
+    else:
+        #not single energy source
+        bin_width = bin_centreseV[1] - bin_centreseV[0]
     hist_int = np.sum(bin_width * x_sorting)
-    #print(hist_int)
+
+    normalised = x_sorting/hist_int
+    #normalised_area = np.sum(bin_width * normalised)
+    #print(f"hist)int = {hist_int}, normalised = {normalised_area}")
+
+    #plt.plot(bin_centreseV/1000, x_sorting, label="unnormalised")
+    #plt.plot(bin_centreseV/1000, normalised, label="normalised")
+    #plt.legend()
+    #plt.yscale("log")
+    #plt.show()
     
     activity_bq = activity_list(radiation)
     #print(activity_bq)
 
-    energy_distribution = hist_int * activity_bq
+    energy_distribution = normalised * activity_bq
     energy_distribution_per_energy_per_area = energy_distribution / (bin_centreseV * perov_x * perov_y)
 
         #np.interp(x=bin_centresEV, xp=bin_centresEV, fp=energy_distribution_per_energy_per_area))
@@ -417,7 +452,6 @@ def Find_J_SC(energy_eV, EQE, RadiationFLUX):
     integral = np.trapezoid(multiplied, new_x)#, dx = dx)
     return integral * q
 
-
 bin_centreseV, pandass, radiation111 = jsc_preperation(dictionary=dictionary1, 
                                          key=filtered_key)
 #print(bin_centreseV/1000)
@@ -427,7 +461,7 @@ radiaiton_flux_list = radiation_flux_per_energy(bin_centreseV = bin_centreseV,
                                                                  panda_key = pandass,
                                                                  radiation=radiation111)
 J_SC = Find_J_SC(energy_eV=bin_centreseV, EQE=EQE, RadiationFLUX=radiaiton_flux_list)
-print(f"J_sc = {J_SC}")
+print(f"J_sc = {J_SC:.3}")
 
 #Voc, Isc and FF functions
 def Voc_and_FF_theory(j0rad, jsc, T=300):
@@ -477,11 +511,25 @@ def PCE_theory(V_oc, I_sc, FF, P_in):
 voc, ff = Voc_and_FF_theory(j0rad=J0rad, jsc=J_SC)
 isc, P_in, iscAlt = Isc_theory(dictionary=dictionary1, key=filtered_key)
 #print(isc, iscAlt)
-print(f"V_oc = {voc}")
-print(f"I_sc = {isc}")
-print(f"I_sc alt = {iscAlt}")
-print(f"FF = {ff}")
+print(f"V_oc = {voc:.3}")
+print(f"I_sc = {isc:.3}")
+print(f"I_sc alt = {iscAlt:.3}")
+print(f"FF = {ff:.3}")
 PCE_theory101 = PCE_theory(V_oc=voc, I_sc=isc, FF=ff, P_in=P_in)
 PCE_theory202 = PCE_theory(V_oc=voc, I_sc=iscAlt, FF=ff, P_in=P_in)
-print(f"PCE = {(PCE_theory101*100):.2}%")
-print(f"PCE alt = {(PCE_theory202*100):.2}%")
+print(f"PCE = {(PCE_theory101*100):.3}%")
+print(f"PCE alt = {(PCE_theory202*100):.3}%")
+
+input1 = input("If single energy distribution, what was the std? default is 5keV.")
+
+input2 = input("What is the medium the particles travelled through before getting to the material? Eg:Air/Galactic etc.")
+
+if not Path(r"D:\University\code\G4PPYY_code\PCE_simulate.csv").exists():
+    csv_file = open(rf"D:\University\code\G4PPYY_code\PCE_simulate.csv", mode="w", newline="", buffering=1)
+    writer = csv.writer(csv_file)
+    writer.writerow(["key", "Radiation", "RadEnergy(keV)", "Perovskite", "thickness(mm)", "no.incident", "physics", "sourceDist", "incident std", "medium", "J0rad", "Jsc", "Voc", "Isc", "IscAlt", "FF", "PCE", "PCEalt"])
+    writer.writerow([filtered_key, radiation, radEnergy, material, thickness, noParticles, Physics, sourceDist, input1, input2, J0rad, J_SC, voc, isc, iscAlt, ff, PCE_theory101, PCE_theory202])
+else:
+    csv_file = open(rf"D:\University\code\G4PPYY_code\PCE_simulate.csv", mode="a", newline="", buffering=1)
+    writer = csv.writer(csv_file)
+    writer.writerow([filtered_key, radiation, radEnergy, material, thickness, noParticles, Physics, sourceDist, input1, input2, J0rad, J_SC, voc, isc, iscAlt, ff, PCE_theory101, PCE_theory202])
